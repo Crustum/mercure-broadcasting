@@ -1,0 +1,257 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Mercure Broadcasting Test</title>
+    <style>
+        body {
+            font-family: Arial, sans-serif;
+            max-width: 800px;
+            margin: 50px auto;
+            padding: 20px;
+        }
+        .section {
+            margin: 20px 0;
+            padding: 15px;
+            border: 1px solid #ddd;
+            border-radius: 5px;
+        }
+        button {
+            padding: 10px 20px;
+            margin: 5px;
+            background: #007bff;
+            color: white;
+            border: none;
+            border-radius: 3px;
+            cursor: pointer;
+        }
+        button:hover {
+            background: #0056b3;
+        }
+        button:disabled {
+            background: #ccc;
+            cursor: not-allowed;
+        }
+        .status {
+            padding: 10px;
+            margin: 10px 0;
+            border-radius: 3px;
+        }
+        .status.connected {
+            background: #d4edda;
+            color: #155724;
+        }
+        .status.disconnected {
+            background: #f8d7da;
+            color: #721c24;
+        }
+        .messages {
+            max-height: 400px;
+            overflow-y: auto;
+            border: 1px solid #ddd;
+            padding: 10px;
+            background: #f9f9f9;
+        }
+        .message {
+            margin: 5px 0;
+            padding: 8px;
+            background: white;
+            border-left: 3px solid #007bff;
+        }
+        .message-time {
+            font-size: 0.8em;
+            color: #666;
+        }
+        input, select {
+            padding: 8px;
+            margin: 5px;
+            border: 1px solid #ddd;
+            border-radius: 3px;
+        }
+    </style>
+</head>
+<body>
+    <h1>Mercure Broadcasting Test Client</h1>
+
+    <div class="section">
+        <h2>Connection</h2>
+        <div>
+            <label>Channel:</label>
+            <select id="channelSelect">
+                <option value="test-channel">test-channel (public)</option>
+                <option value="private-test-channel">private-test-channel (private)</option>
+            </select>
+            <button id="connectBtn" onclick="connect()">Connect</button>
+            <button id="disconnectBtn" onclick="disconnect()" disabled>Disconnect</button>
+        </div>
+        <div id="status" class="status disconnected">Disconnected</div>
+    </div>
+
+    <div class="section">
+        <h2>Messages</h2>
+        <div id="messages" class="messages"></div>
+        <button onclick="clearMessages()">Clear Messages</button>
+    </div>
+
+    <div class="section">
+        <h2>Test Broadcast</h2>
+        <div>
+            <label>Channel to broadcast:</label>
+            <input type="text" id="broadcastChannel" value="test-channel" placeholder="test-channel">
+            <label>Event:</label>
+            <input type="text" id="broadcastEvent" value="TestEvent" placeholder="TestEvent">
+            <label>Message:</label>
+            <input type="text" id="broadcastMessage" value="Hello from test client" placeholder="Message">
+            <button onclick="sendBroadcast()">Send Broadcast</button>
+        </div>
+    </div>
+
+    <script>
+        let eventSource = null;
+        let currentChannel = null;
+        let mercureUrl = 'http://localhost:3000/.well-known/mercure';
+        let authEndpoint = '/broadcasting/auth';
+
+        function addMessage(message, type = 'info') {
+            const messagesDiv = document.getElementById('messages');
+            const messageDiv = document.createElement('div');
+            messageDiv.className = 'message';
+            const time = new Date().toLocaleTimeString();
+            messageDiv.innerHTML = `
+                <div class="message-time">${time}</div>
+                <div><strong>${type}:</strong> ${message}</div>
+            `;
+            messagesDiv.appendChild(messageDiv);
+            messagesDiv.scrollTop = messagesDiv.scrollHeight;
+        }
+
+        function updateStatus(connected) {
+            const statusDiv = document.getElementById('status');
+            const connectBtn = document.getElementById('connectBtn');
+            const disconnectBtn = document.getElementById('disconnectBtn');
+
+            if (connected) {
+                statusDiv.className = 'status connected';
+                statusDiv.textContent = `Connected to: ${currentChannel}`;
+                connectBtn.disabled = true;
+                disconnectBtn.disabled = false;
+            } else {
+                statusDiv.className = 'status disconnected';
+                statusDiv.textContent = 'Disconnected';
+                connectBtn.disabled = false;
+                disconnectBtn.disabled = true;
+            }
+        }
+
+        async function connect() {
+            const channelSelect = document.getElementById('channelSelect');
+            const channel = channelSelect.value;
+            currentChannel = channel;
+
+            try {
+                addMessage(`Requesting JWT token for channel: ${channel}`, 'info');
+
+                const response = await fetch(authEndpoint, {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                    },
+                    body: JSON.stringify({
+                        channel_names: [channel]
+                    })
+                });
+
+                if (!response.ok) {
+                    const error = await response.text();
+                    throw new Error(`Auth failed: ${error}`);
+                }
+
+                const authData = await response.json();
+                addMessage(`Received JWT token. Topics: ${authData.topics.join(', ')}`, 'success');
+
+                const topic = channel.startsWith('private-') ? channel.replace('private-', '') : channel;
+                const url = new URL(mercureUrl);
+                url.searchParams.append('topic', topic);
+
+                if (authData.mercure_url) {
+                    mercureUrl = authData.mercure_url;
+                }
+
+                eventSource = new EventSource(url.toString(), {
+                    withCredentials: true,
+                    headers: {
+                        'Authorization': `Bearer ${authData.token}`
+                    }
+                });
+
+                eventSource.onopen = function() {
+                    addMessage('EventSource connection opened', 'success');
+                    updateStatus(true);
+                };
+
+                eventSource.onmessage = function(event) {
+                    try {
+                        const data = JSON.parse(event.data);
+                        addMessage(`Event: ${data.event || 'message'}, Data: ${JSON.stringify(data.data)}`, 'message');
+                    } catch (e) {
+                        addMessage(`Raw message: ${event.data}`, 'message');
+                    }
+                };
+
+                eventSource.onerror = function(error) {
+                    addMessage(`EventSource error: ${JSON.stringify(error)}`, 'error');
+                    updateStatus(false);
+                };
+
+            } catch (error) {
+                addMessage(`Connection error: ${error.message}`, 'error');
+                updateStatus(false);
+            }
+        }
+
+        function disconnect() {
+            if (eventSource) {
+                eventSource.close();
+                eventSource = null;
+                addMessage('Disconnected from channel', 'info');
+                updateStatus(false);
+            }
+        }
+
+        function clearMessages() {
+            document.getElementById('messages').innerHTML = '';
+        }
+
+        async function sendBroadcast() {
+            const channel = document.getElementById('broadcastChannel').value;
+            const event = document.getElementById('broadcastEvent').value;
+            const message = document.getElementById('broadcastMessage').value;
+
+            try {
+                const response = await fetch('/test-mercure/broadcast', {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                    },
+                    body: JSON.stringify({
+                        channels: [channel],
+                        event: event,
+                        payload: { message: message }
+                    })
+                });
+
+                if (!response.ok) {
+                    throw new Error(`Broadcast failed: ${response.statusText}`);
+                }
+
+                const result = await response.json();
+                addMessage(`Broadcast sent: ${JSON.stringify(result)}`, 'success');
+            } catch (error) {
+                addMessage(`Broadcast error: ${error.message}`, 'error');
+            }
+        }
+    </script>
+</body>
+</html>
+
